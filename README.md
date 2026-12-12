@@ -37,25 +37,26 @@
 
 ## 編譯方式 / Build Instructions
 
-### Windows（Visual Studio 2022 開發人員命令提示字元 / `vcvars64.bat`）
-```powershell
-# 建立輸出資料夾 / Create build directory
-New-Item -ItemType Directory -Force -Path build | Out-Null
+### Windows（x64 Native Tools Command Prompt for VS 2022）
+以下所有 Windows 指令（編譯、測試、實驗）都在「x64 Native Tools Command Prompt for VS 2022」執行，先用 `cd` 切到專案資料夾。
+Run every Windows command (build, test, experiments) in the "x64 Native Tools Command Prompt for VS 2022", from the project folder.
 
-# Release 最佳化編譯（相當於 -O2）/ Release build (-O2 equivalent)
-cl /nologo /O2 /std:c++20 /W4 /EHsc src\main.cpp /Fe:build\dijkbench.exe
+```bat
+:: 建立輸出資料夾 / Create output folders
+if not exist build mkdir build
+if not exist data mkdir data
 
-# 問題 2(d) 取樣分析器專用編譯（保留符號並對 PQ 函式標記 noinline）
-# Sampling-profiler build for Q2(d) (adds symbols + noinline on PQ operations)
-cl /nologo /O2 /Zi /DDIJKBENCH_PROFILE_NOINLINE /std:c++20 /W4 /EHsc src\main.cpp /Fe:build\dijkbench_prof.exe
+:: Release 最佳化編譯 / Release build (-O2 equivalent)
+cl /nologo /O2 /std:c++20 /W4 /EHsc src\main.cpp /Fo:build\ /Fe:build\dijkbench.exe
 
-# AddressSanitizer 編譯（檢查記憶體越界與釋放後存取）
-# AddressSanitizer build (spatial/temporal safety)
-cl /nologo /O1 /Zi /std:c++20 /W4 /EHsc /fsanitize=address src\main.cpp /Fe:build\dijkbench_asan.exe
+:: 問題 2(d) 取樣分析器專用編譯 / Sampling-profiler build for Q2(d)
+cl /nologo /O2 /Zi /DDIJKBENCH_PROFILE_NOINLINE /std:c++20 /W4 /EHsc src\main.cpp /Fo:build\ /Fd:build\ /Fe:build\dijkbench_prof.exe
 
-# Debug 編譯（啟用 MSVC CRT Debug Heap 記憶體洩漏偵測）
-# Debug build with MSVC CRT Debug Heap leak detection
-cl /nologo /Od /Zi /MDd /D_DEBUG /std:c++20 /W4 /EHsc src\main.cpp /Fe:build\dijkbench_dbg.exe
+:: AddressSanitizer 編譯 / AddressSanitizer build
+cl /nologo /O1 /Zi /std:c++20 /W4 /EHsc /fsanitize=address src\main.cpp /Fo:build\ /Fd:build\ /Fe:build\dijkbench_asan.exe
+
+:: Debug 編譯（CRT Debug Heap 洩漏偵測）/ Debug build with CRT leak detection
+cl /nologo /Od /Zi /MDd /D_DEBUG /std:c++20 /W4 /EHsc src\main.cpp /Fo:build\ /Fd:build\ /Fe:build\dijkbench_dbg.exe
 ```
 
 ### Linux / WSL（GCC / Clang）
@@ -79,7 +80,7 @@ g++ -O1 -g -std=c++20 -fsanitize=address,undefined -fno-omit-frame-pointer src/m
 ## 重現正確性測試與所有實驗 / Reproducing Correctness Tests & Experiments
 
 ### 1. 正確性測試（測試 1–4）/ Correctness Tests (Tests 1–4)
-```powershell
+```bat
 .\build\dijkbench.exe --test --seed 0
 ```
 
@@ -87,8 +88,8 @@ g++ -O1 -g -std=c++20 -fsanitize=address,undefined -fno-omit-frame-pointer src/m
 若要重新產生一份全新的 `data/results.csv`，請先刪除舊檔後再逐一或一次執行：  
 Delete any previous `data/results.csv` first if starting a fresh full run, then run individually or all at once:
 
-```powershell
-# 逐一執行各項實驗 / Individual experiments
+```bat
+:: 逐一執行各項實驗 / Individual experiments
 .\build\dijkbench.exe --exp 1 --trials 10 --seed 0 --time-limit-sec 600 --out data\results.csv
 .\build\dijkbench.exe --exp 2 --trials 10 --seed 0 --time-limit-sec 600 --out data\results.csv
 .\build\dijkbench.exe --exp 3 --trials 10 --seed 0 --out data\results.csv
@@ -97,26 +98,26 @@ Delete any previous `data/results.csv` first if starting a fresh full run, then 
 .\build\dijkbench.exe --exp 6 --trials 10 --seed 0 --out data\results.csv
 .\build\dijkbench.exe --exp mem --seed 0 --out data\results.csv
 
-# 或以單一指令執行全部實驗 / Or run everything in one command:
+:: 或以單一指令執行全部實驗 / Or run everything in one command:
 .\build\dijkbench.exe --exp all --trials 10 --seed 0 --time-limit-sec 600 --out data\results.csv
 
-# 快速冒煙測試（約數秒完成）/ Fast smoke test (~seconds)
+:: 快速冒煙測試（約數秒完成）/ Fast smoke test (~seconds)
 .\build\dijkbench.exe --exp all --trials 2 --seed 0 --quick --out data\results_quick.csv
 ```
 
 ### 3. 問題 2(d) 取樣分析器執行方式（避免每次呼叫計時失真）/ Q2(d) Sampling Profiler Run (No Per-Call Clock Distortion)
-```powershell
-# 搭配 Visual Studio Performance Profiler / wpr（或 Linux perf record -g）執行：
-# Profile sparse (n=262144, k=5) or complete (n=2000, k=1999) under VS Profiler / wpr:
+```bat
+:: 搭配 Visual Studio Performance Profiler / wpr（或 Linux perf record -g）執行：
+:: Profile sparse (n=262144, k=5) or complete (n=2000, k=1999) under VS Profiler / wpr:
 .\build\dijkbench_prof.exe --exp 3 --profile-loop --pq BHA --n 262144 --k 5 --iters 20 --seed 0
 .\build\dijkbench_prof.exe --exp 3 --profile-loop --pq BHA --n 2000 --k 1999 --iters 50 --seed 0
 
-# 將輸出的 avg_ms 與一般 Release 版（build\dijkbench.exe）比對，以確認量測本身無明顯偏差。
-# Compare total average ms against the normal Release build (build\dijkbench.exe) to confirm minimal overhead.
+:: 將輸出的 avg_ms 與一般 Release 版（build\dijkbench.exe）比對，以確認量測本身無明顯偏差。
+:: Compare total average ms against the normal Release build (build\dijkbench.exe) to confirm minimal overhead.
 ```
 
 ### 4. 產生所有報告圖表 / Generate All Report Figures
-```powershell
+```bat
 pip install matplotlib
 python scripts\plot_results.py data\results.csv plots
 ```
