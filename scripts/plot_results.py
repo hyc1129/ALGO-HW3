@@ -46,7 +46,7 @@ def save_fig(out_dir, name):
 
 
 def plot_exp1_sparse(rows, out_dir):
-    sub = [r for r in rows if r["exp_name"] == "exp1_sparse_k5" and r["metric"] == "dijkstra_ms"]
+    sub = [r for r in rows if r["exp_name"] == "exp1_sparse_k5" and r["metric"] == "dijkstra_ms" and r["trials"] > 0]
     if sub:
         series = defaultdict(list)
         for r in sub:
@@ -64,7 +64,7 @@ def plot_exp1_sparse(rows, out_dir):
         plt.legend()
         save_fig(out_dir, "exp1_sparse_dijkstra_loglog.png")
 
-    bsub = [r for r in rows if r["exp_name"] == "exp1_sparse_k5" and r["metric"] == "build_ms"]
+    bsub = [r for r in rows if r["exp_name"] == "exp1_sparse_k5" and r["metric"] == "build_ms" and r["trials"] > 0]
     if bsub:
         series = defaultdict(list)
         for r in bsub:
@@ -85,7 +85,7 @@ def plot_exp1_sparse(rows, out_dir):
 def plot_exp2_density(rows, out_dir):
     density_exps = sorted({r["exp_name"] for r in rows if r["exp_name"].startswith("exp2_density_")})
     for exp_name in density_exps:
-        sub = [r for r in rows if r["exp_name"] == exp_name and r["metric"] == "dijkstra_ms"]
+        sub = [r for r in rows if r["exp_name"] == exp_name and r["metric"] == "dijkstra_ms" and r["trials"] > 0]
         if not sub:
             continue
         n_val = sub[0]["n"]
@@ -108,7 +108,7 @@ def plot_exp2_density(rows, out_dir):
 
     # Q2(c): DecreaseKey / m ratio across density sweeps
     rsub = [r for r in rows if r["exp_name"].startswith("exp2_density_")
-            and r["graph"] == "List" and r["metric"] == "decrease_key_ratio"]
+            and r["graph"] == "List" and r["metric"] == "decrease_key_ratio" and r["trials"] > 0]
     if rsub:
         series = defaultdict(list)
         for r in rsub:
@@ -229,7 +229,7 @@ def plot_q5_selection_chart(rows, out_dir):
     # Aggregate all measured (n, k) timing points from exp1 & exp2 to map the fastest combination
     grouped = defaultdict(list)
     for r in rows:
-        if r["metric"] == "dijkstra_ms" and (
+        if r["metric"] == "dijkstra_ms" and r["trials"] > 0 and (
             r["exp_name"].startswith("exp1_") or r["exp_name"].startswith("exp2_")
         ):
             grouped[(r["n"], r["k"])].append((r["mean_value"], f"{r['graph']}+{r['pq']}"))

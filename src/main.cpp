@@ -15,7 +15,7 @@ static void PrintUsage(const char* prog) {
     std::cout
         << "Usage:\n"
         << "  " << prog << " --test [--seed S]\n"
-        << "  " << prog << " --exp <1|2|3|4|5|6|mem|all> [--trials T] [--seed S] [--time-limit-sec SEC] [--out PATH] [--quick]\n"
+        << "  " << prog << " --exp <1|2|3|4|5|6|mem|all> [--trials T] [--seed S] [--time-limit-sec SEC] [--point-budget-sec SEC] [--out PATH] [--overwrite] [--quick]\n"
         << "  " << prog << " --exp 3 --profile-loop --pq <BHA|BHT|LIN> --n N --k K [--iters R] [--seed S]\n"
         << "  " << prog << " --measure-mem --graph <List|Hash> --n N --k K [--seed S] [--out PATH]\n";
 }
@@ -44,6 +44,8 @@ int main(int argc, char* argv[]) {
             profileLoop = true;
         } else if (arg == "--quick") {
             cfg.quick = true;
+        } else if (arg == "--overwrite") {
+            cfg.overwrite = true;
         } else if (arg == "--exp" && i + 1 < argc) {
             expArg = argv[++i];
         } else if (arg == "--trials" && i + 1 < argc) {
@@ -52,6 +54,8 @@ int main(int argc, char* argv[]) {
             cfg.seed = std::strtoull(argv[++i], nullptr, 10);
         } else if (arg == "--time-limit-sec" && i + 1 < argc) {
             cfg.timeLimitSec = std::atof(argv[++i]);
+        } else if (arg == "--point-budget-sec" && i + 1 < argc) {
+            cfg.pointBudgetSec = std::atof(argv[++i]);
         } else if (arg == "--out" && i + 1 < argc) {
             cfg.csvPath = argv[++i];
         } else if (arg == "--graph" && i + 1 < argc) {
@@ -103,6 +107,9 @@ int main(int argc, char* argv[]) {
     }
 
     if (!expArg.empty()) {
+        if (cfg.overwrite) {
+            PruneCsvForOverwrite(cfg.csvPath, expArg);
+        }
         bool ok = true;
         if (expArg == "1") {
             RunExp1(cfg);

@@ -84,25 +84,29 @@ g++ -O1 -g -std=c++20 -fsanitize=address,undefined -fno-omit-frame-pointer src/m
 .\build\dijkbench.exe --test --seed 0
 ```
 
-### 2. 完整實驗組（每組設定 10 次取平均、單次上限 600 秒）/ Full Benchmark Suite (10 Trials per Setting, 600s Per-Run Limit)
-若要重新產生一份全新的 `data/results.csv`，請先刪除舊檔後再逐一或一次執行：  
-Delete any previous `data/results.csv` first if starting a fresh full run, then run individually or all at once:
+### 2. 完整實驗組（每組設定 10 次取平均、續跑支援、單點預估上限 15 分鐘）/ Full Benchmark Suite (10 Trials per Setting, Resume Support, 15-Min Point Budget)
+- **續跑支援 / Resume Support**：預設自動跳過已存在於 `data/results.csv` 的資料點（不重新建圖或計時）；若要強制重跑指定實驗，請加上 `--overwrite`。
+- **時間上限 / Time Budget**：實驗 1（$k=5$）於 $n > 131072$ 停用 `List+LIN` 與 `Hash+LIN`（`stop_reason=time_budget`）；每個資料點開始前會依上一點預估整點時間（`LIN` 以 $n^2$ 推估），超過 15 分鐘（`--point-budget-sec 900`）即自動跳過並記錄原因；實驗 2 完全圖計時上限為 $n = 6000$（因時間考量，記憶體上限仍由 `--exp mem` 回答）。
+- **嚴格單執行緒依序執行 / Strictly Single-Threaded & Sequential**：不使用多執行緒、不同時跑多個實驗，以免干擾計時。
 
 ```bat
-:: 逐一執行各項實驗 / Individual experiments
-.\build\dijkbench.exe --exp 1 --trials 10 --seed 0 --time-limit-sec 600 --out data\results.csv
-.\build\dijkbench.exe --exp 2 --trials 10 --seed 0 --time-limit-sec 600 --out data\results.csv
+:: 逐一執行各項實驗（支援中斷後自動續跑）/ Individual experiments (auto-resumes existing CSV)
+.\build\dijkbench.exe --exp 1 --trials 10 --seed 0 --time-limit-sec 600 --point-budget-sec 900 --out data\results.csv
+.\build\dijkbench.exe --exp 2 --trials 10 --seed 0 --time-limit-sec 600 --point-budget-sec 900 --out data\results.csv
 .\build\dijkbench.exe --exp 3 --trials 10 --seed 0 --out data\results.csv
 .\build\dijkbench.exe --exp 4 --trials 10 --seed 0 --out data\results.csv
 .\build\dijkbench.exe --exp 5 --trials 10 --seed 0 --out data\results.csv
 .\build\dijkbench.exe --exp 6 --trials 10 --seed 0 --out data\results.csv
 .\build\dijkbench.exe --exp mem --seed 0 --out data\results.csv
 
-:: 或以單一指令執行全部實驗 / Or run everything in one command:
-.\build\dijkbench.exe --exp all --trials 10 --seed 0 --time-limit-sec 600 --out data\results.csv
+:: 或以單一指令依序執行全部實驗 / Or run everything sequentially in one command:
+.\build\dijkbench.exe --exp all --trials 10 --seed 0 --time-limit-sec 600 --point-budget-sec 900 --out data\results.csv
 
-:: 快速冒煙測試（約數秒完成）/ Fast smoke test (~seconds)
-.\build\dijkbench.exe --exp all --trials 2 --seed 0 --quick --out data\results_quick.csv
+:: 加上 --overwrite 強制重跑指定實驗 / Force rerun with --overwrite:
+.\build\dijkbench.exe --exp 2 --trials 10 --seed 0 --overwrite --out data\results.csv
+
+:: 快速冒煙測試（輸出至獨立檔案，不覆動 data\results.csv）/ Fast smoke test into separate CSV:
+.\build\dijkbench.exe --exp all --trials 2 --seed 0 --quick --overwrite --out data\results_quick.csv
 ```
 
 ### 3. 問題 2(d) 取樣分析器執行方式（避免每次呼叫計時失真）/ Q2(d) Sampling Profiler Run (No Per-Call Clock Distortion)

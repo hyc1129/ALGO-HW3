@@ -5,7 +5,9 @@
 #include "pq.hpp"
 #include "pq_extra.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -14,6 +16,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifdef _WIN32
@@ -72,13 +75,146 @@ inline MemSnapshot GetProcessMemoryBytes() {
 }
 
 // ============================================================================
-// Single CSV Writer (Deliverable 5: data/results.csv)
+// Single CSV Writer + Resume Index (Deliverable 5: data/results.csv)
 // ============================================================================
+
+struct CsvRowInfo {
+    double mean_value = 0.0;
+    int trials = 0;
+    std::string stop_reason = "ok";
+};
+
+struct CsvIndex {
+    std::unordered_map<std::string, CsvRowInfo> rows;
+
+    static std::string MakeKey(const std::string& expName,
+                               int n,
+                               int k,
+                               const std::string& pq,
+                               const std::string& graph,
+                               const std::string& metric) {
+        return expName + "|" + std::to_string(n) + "|" + std::to_string(k) + "|" +
+               pq + "|" + graph + "|" + metric;
+    }
+
+    void Load(const std::string& csvPath) {
+        rows.clear();
+        std::ifstream ifs(csvPath);
+        if (!ifs.is_open()) return;
+        std::string line;
+        bool first = true;
+        while (std::getline(ifs, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (first) { first = false; continue; }
+            if (line.empty()) continue;
+
+            std::vector<std::string> cols;
+            std::stringstream ss(line);
+            std::string item;
+            while (std::getline(ss, item, ',')) cols.push_back(item);
+            if (cols.size() < 11) continue;
+
+            std::string expName = cols[0];
+            int n = std::atoi(cols[1].c_str());
+            int k = std::atoi(cols[2].c_str());
+            std::string pq = cols[3];
+            std::string graph = cols[4];
+            std::string metric = cols[5];
+            CsvRowInfo info;
+            info.mean_value = std::atof(cols[6].c_str());
+            info.trials = std::atoi(cols[7].c_str());
+            info.stop_reason = cols[10];
+            rows[MakeKey(expName, n, k, pq, graph, metric)] = info;
+        }
+    }
+
+    bool HasRow(const std::string& expName,
+                int n,
+                int k,
+                const std::string& pq,
+                const std::string& graph,
+                const std::string& metric,
+                int minTrials) const {
+        auto it = rows.find(MakeKey(expName, n, k, pq, graph, metric));
+        if (it == rows.end()) return false;
+        return (it->second.trials >= minTrials) || (it->second.stop_reason != "ok");
+    }
+
+    bool TryGet(const std::string& expName,
+                int n,
+                int k,
+                const std::string& pq,
+                const std::string& graph,
+                const std::string& metric,
+                CsvRowInfo& out) const {
+        auto it = rows.find(MakeKey(expName, n, k, pq, graph, metric));
+        if (it == rows.end()) return false;
+        out = it->second;
+        return true;
+    }
+
+    void Record(const std::string& expName,
+                int n,
+                int k,
+                const std::string& pq,
+                const std::string& graph,
+                const std::string& metric,
+                double meanValue,
+                int trials,
+                const std::string& stopReason) {
+        rows[MakeKey(expName, n, k, pq, graph, metric)] = {meanValue, trials, stopReason};
+    }
+};
+
+inline bool ExpMatchesArg(const std::string& expName, const std::string& expArg) {
+    if (expArg == "all") return true;
+    if (expArg == "1") return expName.rfind("exp1_", 0) == 0;
+    if (expArg == "2") return expName.rfind("exp2_", 0) == 0;
+    if (expArg == "3") return expName.rfind("exp3_", 0) == 0;
+    if (expArg == "4") return expName.rfind("exp4_", 0) == 0;
+    if (expArg == "5") return expName.rfind("exp5_", 0) == 0;
+    if (expArg == "6") return expName.rfind("exp6_", 0) == 0;
+    if (expArg == "mem") return expName == "exp_mem";
+    return false;
+}
+
+inline void PruneCsvForOverwrite(const std::string& csvPath, const std::string& expArg) {
+    if (!std::filesystem::exists(csvPath)) return;
+    if (expArg == "all") {
+        std::filesystem::remove(csvPath);
+        return;
+    }
+    std::ifstream ifs(csvPath);
+    if (!ifs.is_open()) return;
+    std::vector<std::string> kept;
+    std::string line;
+    bool first = true;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (first) {
+            kept.push_back(line);
+            first = false;
+            continue;
+        }
+        if (line.empty()) continue;
+        size_t comma = line.find(',');
+        std::string expName = (comma == std::string::npos) ? line : line.substr(0, comma);
+        if (!ExpMatchesArg(expName, expArg)) {
+            kept.push_back(line);
+        }
+    }
+    ifs.close();
+    std::ofstream ofs(csvPath, std::ios::trunc);
+    for (const std::string& l : kept) {
+        ofs << l << "\n";
+    }
+}
 
 struct CsvWriter {
     std::string path;
+    CsvIndex index;
 
-    explicit CsvWriter(const std::string& p) : path(p) {
+    CsvWriter(const std::string& p, bool loadExisting = true) : path(p) {
         std::filesystem::path fp(path);
         if (fp.has_parent_path()) {
             std::filesystem::create_directories(fp.parent_path());
@@ -87,6 +223,8 @@ struct CsvWriter {
         if (needHeader) {
             std::ofstream ofs(path, std::ios::app);
             ofs << "exp_name,n,k,pq,graph,metric,mean_value,trials,seed_start,checksum,stop_reason\n";
+        } else if (loadExisting) {
+            index.Load(path);
         }
     }
 
@@ -100,19 +238,22 @@ struct CsvWriter {
                   int trials,
                   uint64_t seedStart,
                   int64_t checksum,
-                  const std::string& stopReason = "ok") const {
+                  const std::string& stopReason = "ok") {
         std::ofstream ofs(path, std::ios::app);
         ofs << expName << "," << n << "," << k << "," << pq << "," << graph << ","
             << metric << "," << std::fixed << std::setprecision(6) << meanValue << ","
             << trials << "," << seedStart << "," << checksum << "," << stopReason << "\n";
+        index.Record(expName, n, k, pq, graph, metric, meanValue, trials, stopReason);
     }
 };
 
 struct ExpConfig {
     int trials = 10;
     uint64_t seed = 0;
-    double timeLimitSec = 600.0; // Stop scaling a combination when a single run exceeds 10 min
+    double timeLimitSec = 600.0;   // Single-run cutoff (10 minutes)
+    double pointBudgetSec = 900.0; // Whole-point (all trials) estimated cutoff (15 minutes)
     bool quick = false;
+    bool overwrite = false;
     std::string csvPath = "data/results.csv";
     std::string exePath = "dijkbench.exe";
 };
@@ -152,13 +293,6 @@ inline OpCounters CountDijkstra(const Graph& g, int n, int s, int64_t& checksumO
 // ============================================================================
 // Isolated Fresh-Process Memory Measurement (--measure-mem & --exp mem)
 // ============================================================================
-// Sequence:
-//   1. Record baseline OS memory BEFORE GenGraph
-//   2. Generate edges = GenGraph(n, k, seed)
-//   3. Build List or Hash graph
-//   4. Free edges completely
-//   5. Record post-graph OS memory -> graph_bytes = after - baseline
-//   6. Free graph and check memory release
 
 inline int RunMeasureMemSingle(const std::string& graphType,
                                int n,
@@ -214,7 +348,7 @@ inline int RunMeasureMemSingle(const std::string& graphType,
               << " build_ms=" << buildMs << "\n";
 
     if (!csvPath.empty()) {
-        CsvWriter csv(csvPath);
+        CsvWriter csv(csvPath, false);
         csv.WriteRow("exp_mem", n, k, "NONE", graphType, "graph_mem_bytes",
                      static_cast<double>(graphBytes), 1, seed, m);
         csv.WriteRow("exp_mem", n, k, "NONE", graphType, "bytes_per_edge",
@@ -230,6 +364,8 @@ inline void RunExpMem(const ExpConfig& cfg) {
     std::cout << "Exp Mem: Isolated Fresh-Process Memory Measurement (Q4d/Q4f)\n";
     std::cout << "============================================================\n";
 
+    CsvWriter csv(cfg.csvPath, !cfg.overwrite);
+
     struct MemCase { int n; int k; bool runHash; };
     std::vector<MemCase> cases;
     if (cfg.quick) {
@@ -239,7 +375,7 @@ inline void RunExpMem(const ExpConfig& cfg) {
             {1000, 999, true}
         };
     } else {
-        // Safe for 16 GB RAM host with multitasking (Hash capped at complete n=8000 ~5.4 GB peak)
+        // Answers Q4(d) bytes/edge and Q4(f) memory limits up to complete n=8000 (Hash) & n=10000 (List)
         cases = {
             {65536, 5, true},
             {262144, 5, true},
@@ -256,10 +392,16 @@ inline void RunExpMem(const ExpConfig& cfg) {
 
     for (const auto& mc : cases) {
         for (const std::string& gType : std::vector<std::string>{"List", "Hash"}) {
+            if (!cfg.overwrite && csv.index.HasRow("exp_mem", mc.n, mc.k, "NONE", gType, "graph_mem_bytes", 1)) {
+                std::cout << "[RESUME] Skipping exp_mem graph=" << gType
+                          << " n=" << mc.n << " k=" << mc.k << " (already in CSV)\n";
+                continue;
+            }
             if (gType == "Hash" && !mc.runHash) {
-                CsvWriter csv(cfg.csvPath);
                 csv.WriteRow("exp_mem", mc.n, mc.k, "NONE", "Hash", "graph_mem_bytes",
                              0.0, 0, cfg.seed, 0, "ram_cap_16gb");
+                std::cout << "[SKIP-MEM] exp_mem graph=Hash n=" << mc.n << " k=" << mc.k
+                          << " -> stop_reason=ram_cap_16gb\n";
                 continue;
             }
             std::ostringstream cmd;
@@ -286,19 +428,67 @@ inline void RunExpMem(const ExpConfig& cfg) {
 }
 
 // ============================================================================
-// Helper: Run One (n, k) Point Across Active Combinations (Separate Timing & Counter Passes)
+// Per-Combination State, Resume Check & Pre-Point Time Budget Estimator
 // ============================================================================
 
-struct ComboState {
-    bool listBHA = true;
-    bool listBHT = true;
-    bool listLIN = true;
-    bool hashBHA = true;
-    bool hashBHT = true;
-    bool hashLIN = true;
-    std::string reasonLBHA = "ok", reasonLBHT = "ok", reasonLLIN = "ok";
-    std::string reasonHBHA = "ok", reasonHBHT = "ok", reasonHLIN = "ok";
+struct ComboTracker {
+    bool active = true;
+    bool skipRecorded = false;
+    std::string reason = "ok";
+    int prevN = 0;
+    int prevK = 0;
+    double prevMs = 0.0; // Average single-trial Dijkstra ms at (prevN, prevK)
 };
+
+struct ComboState {
+    ComboTracker listBHA;
+    ComboTracker listBHT;
+    ComboTracker listLIN;
+    ComboTracker hashBHA;
+    ComboTracker hashBHT;
+    ComboTracker hashLIN;
+};
+
+// Estimate whole-point runtime (all trials, seconds) from previous point:
+//   - LIN scales by (nextN / prevN)^2 when n grows (and by (n+k)/(prevN+prevK) when fixed n)
+//   - BHA/BHT scale by (m log n) when n grows (and by nextK/prevK when fixed n)
+inline double EstimateWholePointSec(const ComboTracker& tr,
+                                    bool isLIN,
+                                    int nextN,
+                                    int nextK,
+                                    int trials) {
+    if (tr.prevN <= 0 || tr.prevMs <= 0.0) return 0.0;
+    double scale = 1.0;
+    if (nextN != tr.prevN) {
+        if (isLIN) {
+            double rn = static_cast<double>(nextN) / static_cast<double>(tr.prevN);
+            scale = rn * rn;
+        } else {
+            double prevWork = static_cast<double>(tr.prevN) * std::max(1, tr.prevK) *
+                              std::log2(static_cast<double>(std::max(2, tr.prevN)));
+            double nextWork = static_cast<double>(nextN) * std::max(1, nextK) *
+                              std::log2(static_cast<double>(std::max(2, nextN)));
+            scale = nextWork / std::max(1.0, prevWork);
+        }
+    } else {
+        if (isLIN) {
+            scale = static_cast<double>(nextN + nextK) /
+                    static_cast<double>(std::max(1, tr.prevN + tr.prevK));
+        } else {
+            scale = static_cast<double>(std::max(1, nextK)) /
+                    static_cast<double>(std::max(1, tr.prevK));
+        }
+    }
+    return (tr.prevMs * scale * static_cast<double>(trials)) / 1000.0;
+}
+
+inline void DisableComboWithReason(ComboTracker& tr, const std::string& reason) {
+    if (tr.active) {
+        tr.active = false;
+        tr.reason = reason;
+        tr.skipRecorded = false;
+    }
+}
 
 inline void RunPointAllCombos(const std::string& expName,
                               int n,
@@ -307,9 +497,87 @@ inline void RunPointAllCombos(const std::string& expName,
                               CsvWriter& csv,
                               ComboState& st,
                               bool runCounters) {
-    bool needList = st.listBHA || st.listBHT || st.listLIN;
-    bool needHash = st.hashBHA || st.hashBHT || st.hashLIN;
-    if (!needList && !needHash) return;
+    auto prepareCombo = [&](ComboTracker& tr,
+                            const std::string& pqName,
+                            const std::string& graphName,
+                            bool isLIN) -> bool {
+        // 1. Check if already in CSV (resume support)
+        CsvRowInfo existing;
+        if (!cfg.overwrite &&
+            csv.index.TryGet(expName, n, k, pqName, graphName, "dijkstra_ms", existing) &&
+            (existing.trials >= cfg.trials || existing.stop_reason != "ok")) {
+            if (existing.trials > 0) {
+                tr.prevN = n;
+                tr.prevK = k;
+                tr.prevMs = existing.mean_value;
+            }
+            if (existing.stop_reason != "ok") {
+                tr.active = false;
+                tr.reason = existing.stop_reason;
+                tr.skipRecorded = true;
+            }
+            return false; // Already completed/recorded -> skip
+        }
+
+        // 2. If already disabled before this point (e.g. n > 131072 time_budget), record once
+        if (!tr.active) {
+            if (!tr.skipRecorded) {
+                csv.WriteRow(expName, n, k, pqName, graphName, "dijkstra_ms",
+                             0.0, 0, cfg.seed, 0, tr.reason);
+                tr.skipRecorded = true;
+                std::cout << "  [SKIP] " << expName << " n=" << n << " k=" << k
+                          << " " << graphName << "+" << pqName
+                          << " -> stop_reason=" << tr.reason << "\n";
+            }
+            return false;
+        }
+
+        // 3. Pre-point time-budget estimator (whole point > 15 min -> skip & record why)
+        double estSec = EstimateWholePointSec(tr, isLIN, n, k, cfg.trials);
+        if (estSec > cfg.pointBudgetSec) {
+            tr.active = false;
+            tr.reason = "est_over_15m";
+            tr.skipRecorded = true;
+            csv.WriteRow(expName, n, k, pqName, graphName, "dijkstra_ms",
+                         0.0, 0, cfg.seed, 0, tr.reason);
+            std::cout << "  [SKIP-EST] " << expName << " n=" << n << " k=" << k
+                      << " " << graphName << "+" << pqName
+                      << " est=" << std::fixed << std::setprecision(1) << estSec
+                      << "s > " << cfg.pointBudgetSec << "s (from prev n=" << tr.prevN
+                      << " k=" << tr.prevK << " avg=" << tr.prevMs << "ms)"
+                      << " -> stop_reason=" << tr.reason << "\n";
+            return false;
+        }
+
+        return true; // Needs to run
+    };
+
+    bool runLBHA = prepareCombo(st.listBHA, "BHA", "List", false);
+    bool runLBHT = prepareCombo(st.listBHT, "BHT", "List", false);
+    bool runLLIN = prepareCombo(st.listLIN, "LIN", "List", true);
+    bool runHBHA = prepareCombo(st.hashBHA, "BHA", "Hash", false);
+    bool runHBHT = prepareCombo(st.hashBHT, "BHT", "Hash", false);
+    bool runHLIN = prepareCombo(st.hashLIN, "LIN", "Hash", true);
+
+    bool needBuildL = !cfg.overwrite
+        ? !csv.index.HasRow(expName, n, k, "NONE", "List", "build_ms", cfg.trials)
+        : true;
+    bool needBuildH = !cfg.overwrite
+        ? !csv.index.HasRow(expName, n, k, "NONE", "Hash", "build_ms", cfg.trials)
+        : true;
+    bool needOpsL = runCounters && (cfg.overwrite ||
+        !csv.index.HasRow(expName, n, k, "BHA", "List", "decrease_key_count", cfg.trials));
+    bool needOpsH = runCounters && (cfg.overwrite ||
+        !csv.index.HasRow(expName, n, k, "BHA", "Hash", "decrease_key_count", cfg.trials));
+
+    bool doList = runLBHA || runLBHT || runLLIN || (needOpsL && st.listBHA.active);
+    bool doHash = runHBHA || runHBHT || runHLIN || (needOpsH && st.hashBHA.active);
+
+    if (!doList && !doHash) {
+        std::cout << "[RESUME] Skipping " << expName << " n=" << n << " k=" << k
+                  << " (already completed or skipped in CSV)\n";
+        return;
+    }
 
     double sumBuildL = 0.0, sumBuildH = 0.0;
     double sumLBHA = 0.0, sumLBHT = 0.0, sumLLIN = 0.0;
@@ -319,7 +587,6 @@ inline void RunPointAllCombos(const std::string& expName,
     int cntHBHA = 0, cntHBHT = 0, cntHLIN = 0;
     int64_t lastChkL = 0, lastChkH = 0;
 
-    // Counter accumulators (populated ONLY in the separate CountOps=true pass)
     double sumExtL = 0, sumDecL = 0, sumSwapL = 0;
     double sumExtH = 0, sumDecH = 0, sumSwapH = 0;
     int cntOpsL = 0, cntOpsH = 0;
@@ -330,134 +597,162 @@ inline void RunPointAllCombos(const std::string& expName,
         uint64_t seed = cfg.seed + static_cast<uint64_t>(t);
         std::vector<EdgeInput> edges = GenGraph(n, k, seed);
 
-        // --- List representation ---
-        if (st.listBHA || st.listBHT || st.listLIN) {
+        // --- List representation (single-threaded, sequential) ---
+        if (doList) {
             auto tb0 = std::chrono::steady_clock::now();
             ListGraph gList = BuildList(n, edges);
             auto tb1 = std::chrono::steady_clock::now();
             sumBuildL += ElapsedMs(tb0, tb1);
             cntBuildL++;
 
-            if (st.listBHA) {
+            if (runLBHA && st.listBHA.active) {
                 double ms = TimeDijkstra<ListGraph, BHA>(gList, n, 0, lastChkL);
                 sumLBHA += ms;
                 cntLBHA++;
                 if (ms > limitMs) {
-                    st.listBHA = false;
-                    st.reasonLBHA = "time_limit_600s";
+                    st.listBHA.active = false;
+                    st.listBHA.reason = "time_limit_600s";
+                    st.listBHA.skipRecorded = true;
                     std::cout << "  [LIMIT] List+BHA exceeded " << cfg.timeLimitSec
                               << "s at n=" << n << " k=" << k << " (" << ms / 1000.0 << "s)\n";
                 }
             }
-            if (st.listBHT) {
+            if (runLBHT && st.listBHT.active) {
                 double ms = TimeDijkstra<ListGraph, BHT>(gList, n, 0, lastChkL);
                 sumLBHT += ms;
                 cntLBHT++;
                 if (ms > limitMs) {
-                    st.listBHT = false;
-                    st.reasonLBHT = "time_limit_600s";
+                    st.listBHT.active = false;
+                    st.listBHT.reason = "time_limit_600s";
+                    st.listBHT.skipRecorded = true;
                     std::cout << "  [LIMIT] List+BHT exceeded " << cfg.timeLimitSec
                               << "s at n=" << n << " k=" << k << " (" << ms / 1000.0 << "s)\n";
                 }
             }
-            if (st.listLIN) {
+            if (runLLIN && st.listLIN.active) {
                 double ms = TimeDijkstra<ListGraph, LIN>(gList, n, 0, lastChkL);
                 sumLLIN += ms;
                 cntLLIN++;
                 if (ms > limitMs) {
-                    st.listLIN = false;
-                    st.reasonLLIN = "time_limit_600s";
+                    st.listLIN.active = false;
+                    st.listLIN.reason = "time_limit_600s";
+                    st.listLIN.skipRecorded = true;
                     std::cout << "  [LIMIT] List+LIN exceeded " << cfg.timeLimitSec
                               << "s at n=" << n << " k=" << k << " (" << ms / 1000.0 << "s)\n";
                 }
             }
 
             // Separate counter pass (CountOps = true, never inside timing runs)
-            if (runCounters && cntLBHA > 0) {
+            if (needOpsL) {
                 int64_t chkC = 0;
                 OpCounters c = CountDijkstra<ListGraph, BHA>(gList, n, 0, chkC);
                 sumExtL += static_cast<double>(c.extract_min);
                 sumDecL += static_cast<double>(c.decrease_key);
                 sumSwapL += static_cast<double>(c.swaps);
                 cntOpsL++;
+                lastChkL = chkC;
             }
 
             FreeList(gList);
         }
 
         // --- Hash representation (sequential lifetime: List already freed) ---
-        if (st.hashBHA || st.hashBHT || st.hashLIN) {
+        if (doHash) {
             auto tb0 = std::chrono::steady_clock::now();
             HashGraph gHash = BuildHash(n, edges);
             auto tb1 = std::chrono::steady_clock::now();
             sumBuildH += ElapsedMs(tb0, tb1);
             cntBuildH++;
 
-            if (st.hashBHA) {
+            if (runHBHA && st.hashBHA.active) {
                 double ms = TimeDijkstra<HashGraph, BHA>(gHash, n, 0, lastChkH);
                 sumHBHA += ms;
                 cntHBHA++;
                 if (ms > limitMs) {
-                    st.hashBHA = false;
-                    st.reasonHBHA = "time_limit_600s";
+                    st.hashBHA.active = false;
+                    st.hashBHA.reason = "time_limit_600s";
+                    st.hashBHA.skipRecorded = true;
                     std::cout << "  [LIMIT] Hash+BHA exceeded " << cfg.timeLimitSec
                               << "s at n=" << n << " k=" << k << " (" << ms / 1000.0 << "s)\n";
                 }
             }
-            if (st.hashBHT) {
+            if (runHBHT && st.hashBHT.active) {
                 double ms = TimeDijkstra<HashGraph, BHT>(gHash, n, 0, lastChkH);
                 sumHBHT += ms;
                 cntHBHT++;
                 if (ms > limitMs) {
-                    st.hashBHT = false;
-                    st.reasonHBHT = "time_limit_600s";
+                    st.hashBHT.active = false;
+                    st.hashBHT.reason = "time_limit_600s";
+                    st.hashBHT.skipRecorded = true;
                     std::cout << "  [LIMIT] Hash+BHT exceeded " << cfg.timeLimitSec
                               << "s at n=" << n << " k=" << k << " (" << ms / 1000.0 << "s)\n";
                 }
             }
-            if (st.hashLIN) {
+            if (runHLIN && st.hashLIN.active) {
                 double ms = TimeDijkstra<HashGraph, LIN>(gHash, n, 0, lastChkH);
                 sumHLIN += ms;
                 cntHLIN++;
                 if (ms > limitMs) {
-                    st.hashLIN = false;
-                    st.reasonHLIN = "time_limit_600s";
+                    st.hashLIN.active = false;
+                    st.hashLIN.reason = "time_limit_600s";
+                    st.hashLIN.skipRecorded = true;
                     std::cout << "  [LIMIT] Hash+LIN exceeded " << cfg.timeLimitSec
                               << "s at n=" << n << " k=" << k << " (" << ms / 1000.0 << "s)\n";
                 }
             }
 
-            if (runCounters && cntHBHA > 0) {
+            if (needOpsH) {
                 int64_t chkC = 0;
                 OpCounters c = CountDijkstra<HashGraph, BHA>(gHash, n, 0, chkC);
                 sumExtH += static_cast<double>(c.extract_min);
                 sumDecH += static_cast<double>(c.decrease_key);
                 sumSwapH += static_cast<double>(c.swaps);
                 cntOpsH++;
+                lastChkH = chkC;
             }
 
             FreeHash(gHash);
         }
     }
 
-    int64_t m = static_cast<int64_t>(n) * k;
-    if (cntBuildL > 0) csv.WriteRow(expName, n, k, "NONE", "List", "build_ms", sumBuildL / cntBuildL, cntBuildL, cfg.seed, lastChkL);
-    if (cntBuildH > 0) csv.WriteRow(expName, n, k, "NONE", "Hash", "build_ms", sumBuildH / cntBuildH, cntBuildH, cfg.seed, lastChkH);
-    if (cntLBHA > 0) csv.WriteRow(expName, n, k, "BHA", "List", "dijkstra_ms", sumLBHA / cntLBHA, cntLBHA, cfg.seed, lastChkL, st.reasonLBHA);
-    if (cntLBHT > 0) csv.WriteRow(expName, n, k, "BHT", "List", "dijkstra_ms", sumLBHT / cntLBHT, cntLBHT, cfg.seed, lastChkL, st.reasonLBHT);
-    if (cntLLIN > 0) csv.WriteRow(expName, n, k, "LIN", "List", "dijkstra_ms", sumLLIN / cntLLIN, cntLLIN, cfg.seed, lastChkL, st.reasonLLIN);
-    if (cntHBHA > 0) csv.WriteRow(expName, n, k, "BHA", "Hash", "dijkstra_ms", sumHBHA / cntHBHA, cntHBHA, cfg.seed, lastChkH, st.reasonHBHA);
-    if (cntHBHT > 0) csv.WriteRow(expName, n, k, "BHT", "Hash", "dijkstra_ms", sumHBHT / cntHBHT, cntHBHT, cfg.seed, lastChkH, st.reasonHBHT);
-    if (cntHLIN > 0) csv.WriteRow(expName, n, k, "LIN", "Hash", "dijkstra_ms", sumHLIN / cntHLIN, cntHLIN, cfg.seed, lastChkH, st.reasonHLIN);
+    auto finishCombo = [&](ComboTracker& tr,
+                           const std::string& pqName,
+                           const std::string& graphName,
+                           double sumMs,
+                           int cnt,
+                           int64_t chk) {
+        if (cnt <= 0) return;
+        double avgMs = sumMs / cnt;
+        tr.prevN = n;
+        tr.prevK = k;
+        tr.prevMs = avgMs;
+        csv.WriteRow(expName, n, k, pqName, graphName, "dijkstra_ms",
+                     avgMs, cnt, cfg.seed, chk, tr.reason);
+    };
 
-    if (cntOpsL > 0) {
+    int64_t m = static_cast<int64_t>(n) * k;
+    if (needBuildL && cntBuildL > 0) {
+        csv.WriteRow(expName, n, k, "NONE", "List", "build_ms", sumBuildL / cntBuildL, cntBuildL, cfg.seed, lastChkL);
+    }
+    if (needBuildH && cntBuildH > 0) {
+        csv.WriteRow(expName, n, k, "NONE", "Hash", "build_ms", sumBuildH / cntBuildH, cntBuildH, cfg.seed, lastChkH);
+    }
+
+    finishCombo(st.listBHA, "BHA", "List", sumLBHA, cntLBHA, lastChkL);
+    finishCombo(st.listBHT, "BHT", "List", sumLBHT, cntLBHT, lastChkL);
+    finishCombo(st.listLIN, "LIN", "List", sumLLIN, cntLLIN, lastChkL);
+    finishCombo(st.hashBHA, "BHA", "Hash", sumHBHA, cntHBHA, lastChkH);
+    finishCombo(st.hashBHT, "BHT", "Hash", sumHBHT, cntHBHT, lastChkH);
+    finishCombo(st.hashLIN, "LIN", "Hash", sumHLIN, cntHLIN, lastChkH);
+
+    if (needOpsL && cntOpsL > 0) {
         double avgDec = sumDecL / cntOpsL;
         csv.WriteRow(expName, n, k, "BHA", "List", "extract_min_count", sumExtL / cntOpsL, cntOpsL, cfg.seed, lastChkL);
         csv.WriteRow(expName, n, k, "BHA", "List", "decrease_key_count", avgDec, cntOpsL, cfg.seed, lastChkL);
         csv.WriteRow(expName, n, k, "BHA", "List", "swap_count", sumSwapL / cntOpsL, cntOpsL, cfg.seed, lastChkL);
         csv.WriteRow(expName, n, k, "BHA", "List", "decrease_key_ratio", m > 0 ? avgDec / m : 0.0, cntOpsL, cfg.seed, lastChkL);
     }
-    if (cntOpsH > 0) {
+    if (needOpsH && cntOpsH > 0) {
         double avgDec = sumDecH / cntOpsH;
         csv.WriteRow(expName, n, k, "BHA", "Hash", "extract_min_count", sumExtH / cntOpsH, cntOpsH, cfg.seed, lastChkH);
         csv.WriteRow(expName, n, k, "BHA", "Hash", "decrease_key_count", avgDec, cntOpsH, cfg.seed, lastChkH);
@@ -470,7 +765,7 @@ inline void RunPointAllCombos(const std::string& expName,
               << " BHT=" << (cntLBHT ? sumLBHT / cntLBHT : -1.0)
               << " LIN=" << (cntLLIN ? sumLLIN / cntLLIN : -1.0)
               << " | Hash(ms): BHA=" << (cntHBHA ? sumHBHA / cntHBHA : -1.0)
-              << " | chk=" << lastChkL << "\n";
+              << " | chk=" << (lastChkL ? lastChkL : lastChkH) << "\n";
 }
 
 // ============================================================================
@@ -481,7 +776,7 @@ inline void RunExp1(const ExpConfig& cfg) {
     std::cout << "============================================================\n";
     std::cout << "Exp 1: Sparse Graph Scaling (Q2a, Q2c, Q3a, Q4b, Q4c, Q5)\n";
     std::cout << "============================================================\n";
-    CsvWriter csv(cfg.csvPath);
+    CsvWriter csv(cfg.csvPath, !cfg.overwrite);
 
     std::vector<int> nsK5 = cfg.quick
         ? std::vector<int>{512, 1024, 2048}
@@ -489,6 +784,11 @@ inline void RunExp1(const ExpConfig& cfg) {
 
     ComboState st5;
     for (int n : nsK5) {
+        if (n > 131072) {
+            // Explicit time_budget cutoff for Theta(n^2) LIN at k=5 (>24 min/point for 10 trials)
+            DisableComboWithReason(st5.listLIN, "time_budget");
+            DisableComboWithReason(st5.hashLIN, "time_budget");
+        }
         RunPointAllCombos("exp1_sparse_k5", n, 5, cfg, csv, st5, true);
     }
 
@@ -499,11 +799,6 @@ inline void RunExp1(const ExpConfig& cfg) {
 
     ComboState st3;
     for (int n : nsK3) {
-        if (n >= 1000000) {
-            // LIN at n=10^6 does ~5e11 comparisons (> 10 minutes)
-            st3.listLIN = false; st3.reasonLLIN = "time_limit_600s";
-            st3.hashLIN = false; st3.reasonHLIN = "time_limit_600s";
-        }
         RunPointAllCombos("exp1_road_k3", n, 3, cfg, csv, st3, true);
     }
 }
@@ -516,7 +811,7 @@ inline void RunExp2(const ExpConfig& cfg) {
     std::cout << "============================================================\n";
     std::cout << "Exp 2: Density Sweep & Complete Graph Scaling (Q2b, Q2c, Q5)\n";
     std::cout << "============================================================\n";
-    CsvWriter csv(cfg.csvPath);
+    CsvWriter csv(cfg.csvPath, !cfg.overwrite);
 
     if (cfg.quick) {
         ComboState st;
@@ -542,15 +837,17 @@ inline void RunExp2(const ExpConfig& cfg) {
         RunPointAllCombos("exp2_density_n4000", 4000, k, cfg, csv, st4000, true);
     }
 
-    // Complete graph scaling (Q4f max n on 16 GB RAM host)
+    // Complete graph scaling capped at n=6000 due to time budget (10 trials x 6 combos).
+    // Memory limits (up to n=8000 Hash / n=10000 List) are answered by --exp mem.
     ComboState stComp;
-    for (int n : {500, 1000, 2000, 4000, 6000, 8000, 10000}) {
-        if (n > 8000) {
-            // Hash at n=10000 complete needs ~8.4 GB peak; cap at 8000 for 16 GB multitasking safety
-            stComp.hashBHA = stComp.hashBHT = stComp.hashLIN = false;
-            stComp.reasonHBHA = stComp.reasonHBHT = stComp.reasonHLIN = "ram_cap_16gb";
-        }
+    for (int n : {500, 1000, 2000, 4000, 6000}) {
         RunPointAllCombos("exp2_complete", n, n - 1, cfg, csv, stComp, true);
+    }
+    if (cfg.overwrite || !csv.index.HasRow("exp2_complete", 8000, 7999, "ALL", "ALL", "dijkstra_ms", 1)) {
+        csv.WriteRow("exp2_complete", 8000, 7999, "ALL", "ALL", "dijkstra_ms",
+                     0.0, 0, cfg.seed, 0, "time_budget");
+        std::cout << "  [SKIP] exp2_complete capped at n=6000 (stop_reason=time_budget; "
+                     "memory limits are measured in --exp mem)\n";
     }
 }
 
@@ -564,6 +861,13 @@ inline void RunExp3Case(const std::string& pqName,
                         int k,
                         const ExpConfig& cfg,
                         CsvWriter& csv) {
+    if (!cfg.overwrite &&
+        csv.index.HasRow("exp3_breakdown", n, k, pqName, "List", "while_loop_ms", cfg.trials)) {
+        std::cout << "[RESUME] Skipping exp3_breakdown n=" << n << " k=" << k
+                  << " PQ=" << pqName << " (already in CSV)\n";
+        return;
+    }
+
     double sumUninst = 0.0, sumBatchTotal = 0.0, sumInsertBatch = 0.0;
     int64_t lastChk = 0;
 
@@ -611,7 +915,7 @@ inline void RunExp3(const ExpConfig& cfg) {
     std::cout << "============================================================\n";
     std::cout << "Exp 3: Q2(d) Batch-Insert Timing & Instrumentation Check\n";
     std::cout << "============================================================\n";
-    CsvWriter csv(cfg.csvPath);
+    CsvWriter csv(cfg.csvPath, !cfg.overwrite);
 
     int sparseN = cfg.quick ? 8192 : 262144;
     int denseN = cfg.quick ? 500 : 2000;
@@ -662,6 +966,16 @@ inline int RunProfileLoop(const std::string& pqName, int n, int k, int iters, ui
 // ============================================================================
 
 inline bool RunExp4Case(int n, int k, const ExpConfig& cfg, CsvWriter& csv) {
+    if (!cfg.overwrite &&
+        csv.index.HasRow("exp4_ablation", n, k, "BHA", "List", "dijkstra_ms", cfg.trials) &&
+        csv.index.HasRow("exp4_ablation", n, k, "BHA_Padded", "List", "dijkstra_ms", cfg.trials) &&
+        csv.index.HasRow("exp4_ablation", n, k, "BHT_Pool", "List", "dijkstra_ms", cfg.trials) &&
+        csv.index.HasRow("exp4_ablation", n, k, "BHT_AuxArray", "List", "dijkstra_ms", cfg.trials) &&
+        csv.index.HasRow("exp4_ablation", n, k, "BHT", "List", "dijkstra_ms", cfg.trials)) {
+        std::cout << "[RESUME] Skipping exp4_ablation n=" << n << " k=" << k << " (already in CSV)\n";
+        return true;
+    }
+
     // Step A: Verify exact swap-count & distance equivalence across all 5 PQs
     {
         std::vector<EdgeInput> edges = GenGraph(n, k, cfg.seed);
@@ -722,7 +1036,7 @@ inline bool RunExp4(const ExpConfig& cfg) {
     std::cout << "============================================================\n";
     std::cout << "Exp 4: Q3(b) 3-Factor Ablation (BHA vs. BHT)\n";
     std::cout << "============================================================\n";
-    CsvWriter csv(cfg.csvPath);
+    CsvWriter csv(cfg.csvPath, !cfg.overwrite);
 
     bool ok = true;
     if (cfg.quick) {
@@ -744,7 +1058,7 @@ inline void RunExp5(const ExpConfig& cfg) {
     std::cout << "============================================================\n";
     std::cout << "Exp 5: Q4(e) WeightList vs. WeightHash Query Benchmark\n";
     std::cout << "============================================================\n";
-    CsvWriter csv(cfg.csvPath);
+    CsvWriter csv(cfg.csvPath, !cfg.overwrite);
 
     int n = cfg.quick ? 500 : 4000;
     int Q = cfg.quick ? 20000 : 100000;
@@ -753,6 +1067,14 @@ inline void RunExp5(const ExpConfig& cfg) {
         : std::vector<int>{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 3999};
 
     for (int k : ks) {
+        if (!cfg.overwrite &&
+            csv.index.HasRow("exp5_weight_query", n, k, "NONE", "List", "weight_query_ns", cfg.trials) &&
+            csv.index.HasRow("exp5_weight_query", n, k, "NONE", "Hash", "weight_query_ns", cfg.trials)) {
+            std::cout << "[RESUME] Skipping exp5_weight_query n=" << n << " k=" << k
+                      << " (already in CSV)\n";
+            continue;
+        }
+
         double sumListNs = 0.0, sumHashNs = 0.0;
         int64_t lastChk = 0;
 
@@ -817,6 +1139,16 @@ inline bool RunExp6Case(const std::string& expName,
                         int maxOutDeg,
                         const ExpConfig& cfg,
                         CsvWriter& csv) {
+    if (!cfg.overwrite &&
+        csv.index.HasRow(expName, n, maxOutDeg, "BHA", "List", "dijkstra_ms", cfg.trials) &&
+        csv.index.HasRow(expName, n, maxOutDeg, "BHT", "List", "dijkstra_ms", cfg.trials) &&
+        csv.index.HasRow(expName, n, maxOutDeg, "LIN", "List", "dijkstra_ms", cfg.trials) &&
+        csv.index.HasRow(expName, n, maxOutDeg, "BHA", "List", "decrease_key_count", 1)) {
+        std::cout << "[RESUME] Skipping " << expName << " n=" << n << " k=" << maxOutDeg
+                  << " (already in CSV)\n";
+        return true;
+    }
+
     std::vector<EdgeInput> edges = GenWorstCaseDecreaseKeyGraph(n, maxOutDeg);
     int64_t m = static_cast<int64_t>(edges.size());
     ListGraph g = BuildList(n, edges);
@@ -871,7 +1203,7 @@ inline bool RunExp6(const ExpConfig& cfg) {
     std::cout << "============================================================\n";
     std::cout << "Exp 6: Q6 Adversarial Near-m DecreaseKey (LIN vs. Heaps)\n";
     std::cout << "============================================================\n";
-    CsvWriter csv(cfg.csvPath);
+    CsvWriter csv(cfg.csvPath, !cfg.overwrite);
 
     bool ok = true;
     if (cfg.quick) {
