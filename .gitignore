@@ -1,0 +1,13 @@
+*.exe
+*.o
+*.obj
+*.csv
+*.txt
+*.pdf
+*.docx
+*.png
+*.pdb
+*.obj
+*.ilk
+*.exe
+build/
