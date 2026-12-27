@@ -32,6 +32,8 @@
   / CLI entrypoint
 - `scripts/plot_results.py` — 讀取 `data/results.csv` 並輸出所有報告圖表至 `plots/`
   / Generates all report figures into `plots/`
+- `scripts/win_sampler.cpp` — 問題 2(d) 用之 Windows 外部呼叫堆疊取樣分析器（使用 `dbghelp.dll`，免 VS IDE 授權與管理員權限）
+  / External Windows call-stack sampling profiler for Q2(d) (uses `dbghelp.dll`, no VS IDE license or Admin needed)
 
 ---
 
@@ -67,9 +69,9 @@ mkdir -p build
 # Release 最佳化編譯 / Release build
 g++ -O2 -std=c++20 -Wall -Wextra src/main.cpp -o build/dijkbench
 
-# 問題 2(d) 取樣分析器專用編譯（供 perf record -g 使用）
-# Sampling-profiler build for Q2(d) (for perf record -g)
-g++ -O2 -g -DDIJKBENCH_PROFILE_NOINLINE -std=c++20 src/main.cpp -o build/dijkbench_prof
+# 問題 2(d) 取樣分析器專用編譯（供 perf record -g 使用，保留 frame pointer）
+# Sampling-profiler build for Q2(d) (for perf record -g, keeping frame pointers)
+g++ -O2 -g -fno-omit-frame-pointer -DDIJKBENCH_PROFILE_NOINLINE -std=c++20 src/main.cpp -o build/dijkbench_prof
 
 # AddressSanitizer + LeakSanitizer + UBSan
 g++ -O1 -g -std=c++20 -fsanitize=address,undefined -fno-omit-frame-pointer src/main.cpp -o build/dijkbench_asan
@@ -85,24 +87,31 @@ g++ -O1 -g -std=c++20 -fsanitize=address,undefined -fno-omit-frame-pointer src/m
 ```
 
 ### 2. 完整實驗組（每組設定 10 次取平均、續跑支援、單點預估上限 15 分鐘）/ Full Benchmark Suite (10 Trials per Setting, Resume Support, 15-Min Point Budget)
-- **續跑支援 / Resume Support**：預設自動跳過已存在於 `data/results.csv` 的資料點（不重新建圖或計時）；若要強制重跑指定實驗，請加上 `--overwrite`。
+- **續跑支援（助教重測注意）/ Resume Support (Note for TA Re-runs)**：程式預設自動跳過已存在於目標 CSV 的資料點（不重新建圖或計時）。由於繳交壓縮檔已附原始數據 `data/results.csv`，**若助教要實際重新量測，請加上 `--overwrite` 或指定新輸出檔（例如 `--out data\repro.csv`）**。
+  / By default, points already present in the target CSV are skipped. Because the archive includes `data/results.csv`, **pass `--overwrite` or specify a new output file (e.g. `--out data\repro.csv`) to actually re-run measurements**.
 - **時間上限 / Time Budget**：實驗 1（$k=5$）於 $n > 131072$ 停用 `List+LIN` 與 `Hash+LIN`（`stop_reason=time_budget`）；每個資料點開始前會依上一點預估整點時間（`LIN` 以 $n^2$ 推估），超過 15 分鐘（`--point-budget-sec 900`）即自動跳過並記錄原因；實驗 2 完全圖計時上限為 $n = 6000$（因時間考量，記憶體上限仍由 `--exp mem` 回答）。
+- **獨立行程記憶體量測 / Isolated Memory Measurement**：`--exp mem` 會為每個 `(graph, n, k)` 啟動全新行程執行 `--measure-mem`，於呼叫 `GenGraph` 前讀取基準記憶體（Windows `GetProcessMemoryInfo` 的 `PrivateUsage`；Linux `/proc/self/status` 的 `VmRSS`），建圖並釋放 `edges` 後再次讀取並相減，取得純圖記憶體與每邊 byte 數。
 - **嚴格單執行緒依序執行 / Strictly Single-Threaded & Sequential**：不使用多執行緒、不同時跑多個實驗，以免干擾計時。
 
 ```bat
-:: 逐一執行各項實驗（支援中斷後自動續跑）/ Individual experiments (auto-resumes existing CSV)
-.\build\dijkbench.exe --exp 1 --trials 10 --seed 0 --time-limit-sec 600 --point-budget-sec 900 --out data\results.csv
-.\build\dijkbench.exe --exp 2 --trials 10 --seed 0 --time-limit-sec 600 --point-budget-sec 900 --out data\results.csv
-.\build\dijkbench.exe --exp 3 --trials 10 --seed 0 --out data\results.csv
-.\build\dijkbench.exe --exp 4 --trials 10 --seed 0 --out data\results.csv
-.\build\dijkbench.exe --exp 5 --trials 10 --seed 0 --out data\results.csv
-.\build\dijkbench.exe --exp 6 --trials 10 --seed 0 --out data\results.csv
-.\build\dijkbench.exe --exp mem --seed 0 --out data\results.csv
+:: 逐一執行各項實驗（若要重測而非續跑，請加 --overwrite 或改用 --out data\repro.csv）
+:: Individual experiments (add --overwrite or use --out data\repro.csv to force re-measurement)
+.\build\dijkbench.exe --exp 1 --trials 10 --seed 0 --time-limit-sec 600 --point-budget-sec 900 --out data\repro.csv
+.\build\dijkbench.exe --exp 2 --trials 10 --seed 0 --time-limit-sec 600 --point-budget-sec 900 --out data\repro.csv
+.\build\dijkbench.exe --exp 3 --trials 10 --seed 0 --out data\repro.csv
+.\build\dijkbench.exe --exp 4 --trials 10 --seed 0 --out data\repro.csv
+.\build\dijkbench.exe --exp 5 --trials 10 --seed 0 --out data\repro.csv
+.\build\dijkbench.exe --exp 6 --trials 10 --seed 0 --out data\repro.csv
+.\build\dijkbench.exe --exp mem --seed 0 --out data\repro.csv
+
+:: 單點記憶體量測範例 / Single-point isolated memory measurement example:
+.\build\dijkbench.exe --measure-mem --graph List --n 2000 --k 1999 --seed 0
+.\build\dijkbench.exe --measure-mem --graph Hash --n 2000 --k 1999 --seed 0
 
 :: 或以單一指令依序執行全部實驗 / Or run everything sequentially in one command:
-.\build\dijkbench.exe --exp all --trials 10 --seed 0 --time-limit-sec 600 --point-budget-sec 900 --out data\results.csv
+.\build\dijkbench.exe --exp all --trials 10 --seed 0 --time-limit-sec 600 --point-budget-sec 900 --out data\repro.csv
 
-:: 加上 --overwrite 強制重跑指定實驗 / Force rerun with --overwrite:
+:: 加上 --overwrite 直接覆寫重跑既有 CSV 中指定實驗 / Force rerun in-place with --overwrite:
 .\build\dijkbench.exe --exp 2 --trials 10 --seed 0 --overwrite --out data\results.csv
 
 :: 快速冒煙測試（輸出至獨立檔案，不覆動 data\results.csv）/ Fast smoke test into separate CSV:
@@ -111,13 +120,26 @@ g++ -O1 -g -std=c++20 -fsanitize=address,undefined -fno-omit-frame-pointer src/m
 
 ### 3. 問題 2(d) 取樣分析器執行方式（避免每次呼叫計時失真）/ Q2(d) Sampling Profiler Run (No Per-Call Clock Distortion)
 ```bat
-:: 搭配 Visual Studio Performance Profiler / wpr（或 Linux perf record -g）執行：
-:: Profile sparse (n=262144, k=5) or complete (n=2000, k=1999) under VS Profiler / wpr:
-.\build\dijkbench_prof.exe --exp 3 --profile-loop --pq BHA --n 262144 --k 5 --iters 20 --seed 0
-.\build\dijkbench_prof.exe --exp 3 --profile-loop --pq BHA --n 2000 --k 1999 --iters 50 --seed 0
+:: 編譯外部 Windows 呼叫堆疊取樣分析器（使用 dbghelp.dll，免 VS IDE 授權與管理員權限）
+:: Build external Windows call-stack sampler (uses dbghelp.dll, no VS license or Admin needed)
+cl /nologo /O2 /std:c++20 /W4 /EHsc scripts\win_sampler.cpp /Fo:build\ /Fe:build\win_sampler.exe dbghelp.lib winmm.lib
 
-:: 將輸出的 avg_ms 與一般 Release 版（build\dijkbench.exe）比對，以確認量測本身無明顯偏差。
-:: Compare total average ms against the normal Release build (build\dijkbench.exe) to confirm minimal overhead.
+:: 執行 6 組取樣分析（稀疏與完全圖 × BHA/BHT/LIN）；可將 avg_ms 與 build\dijkbench.exe 基準比對確認無偏差
+:: Run all 6 Q2(d) sampling profiles; compare avg_ms against build\dijkbench.exe baseline to verify low overhead
+.\build\win_sampler.exe --interval-ms 1 -- .\build\dijkbench_prof.exe --exp 3 --profile-loop --pq BHA --n 262144 --k 5 --iters 25 --seed 0
+.\build\win_sampler.exe --interval-ms 1 -- .\build\dijkbench_prof.exe --exp 3 --profile-loop --pq BHT --n 262144 --k 5 --iters 15 --seed 0
+.\build\win_sampler.exe --interval-ms 1 -- .\build\dijkbench_prof.exe --exp 3 --profile-loop --pq LIN --n 16384 --k 5 --iters 8 --seed 0
+.\build\win_sampler.exe --interval-ms 1 -- .\build\dijkbench_prof.exe --exp 3 --profile-loop --pq BHA --n 2000 --k 1999 --iters 800 --seed 0
+.\build\win_sampler.exe --interval-ms 1 -- .\build\dijkbench_prof.exe --exp 3 --profile-loop --pq BHT --n 2000 --k 1999 --iters 800 --seed 0
+.\build\win_sampler.exe --interval-ms 1 -- .\build\dijkbench_prof.exe --exp 3 --profile-loop --pq LIN --n 2000 --k 1999 --iters 500 --seed 0
+```
+*(Linux/WSL 環境可用 `perf` 取得相同之 6 組函式取樣佔比 / On Linux/WSL, use `perf` with the same 6 settings):*
+```bash
+# 範例（稀疏 BHA 與完全 BHA；其餘 BHT/LIN 依同組 --iters 替換即可）
+perf record -F 1000 -g -- ./build/dijkbench_prof --exp 3 --profile-loop --pq BHA --n 262144 --k 5 --iters 25 --seed 0
+perf report --stdio --no-children
+perf record -F 1000 -g -- ./build/dijkbench_prof --exp 3 --profile-loop --pq BHA --n 2000 --k 1999 --iters 800 --seed 0
+perf report --stdio --no-children
 ```
 
 ### 4. 產生所有報告圖表 / Generate All Report Figures
@@ -146,4 +168,4 @@ Always check this table before choosing upper bounds for experiments (keeping to
 | 完全圖 / Complete: $n = 10000$ | $1.00 \times 10^8$ | ~1.20 GB | ~800 MB | ~7.20 GB | ~2.00 GB | ~8.40 GB |
 | 完全圖 / Complete: $n = 16384$ | $2.68 \times 10^8$ | ~3.22 GB | ~2.15 GB | ~19.3 GB (OOM) | ~5.37 GB | >16 GB（略過 / skip `Hash`） |
 
-*（註：Priority Queue 僅佔用 $O(n)$ 記憶體：`BHA` 約 20 B/節點、`BHT` 約 64 B/節點、`LIN` 約 9 B/節點。 / Note: Priority queues use only $O(n)$ memory: `BHA` ~20 B/node, `BHT` ~64 B/node, `LIN` ~9 B/node.）*
+*（註：上表為實驗前之保守記憶體估算；MSVC 實測數值為完全圖 `List` ≈ 8.06 B/edge、`Hash` ≈ 50.8 B/edge，稀疏圖 $k=5$ `List` ≈ 15.1 B/edge、`Hash` ≈ 93.7 B/edge，詳見報告與 `data/results.csv`。Priority Queue 僅佔用 $O(n)$ 記憶體：`BHA` 約 20 B/節點、`BHT` 約 64 B/節點、`LIN` 約 9 B/節點。 / Note: The table above gives conservative pre-experiment estimates; actual MSVC measurements are ~8.06 B/edge (`List`) and ~50.8 B/edge (`Hash`) on complete graphs, and ~15.1 / ~93.7 B/edge on sparse $k=5$ graphs—see report and `data/results.csv`. Priority queues use only $O(n)$ memory: `BHA` ~20 B/node, `BHT` ~64 B/node, `LIN` ~9 B/node.）*
